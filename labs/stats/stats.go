@@ -5,7 +5,7 @@ import "sync"
 
 // Stats — статистика по заказам. Создаётся через New.
 type Stats struct {
-	mu       sync.Mutex
+	mu       sync.RWMutex
 	total    int64
 	byStatus map[string]int64
 }
@@ -19,19 +19,20 @@ func New() *Stats {
 func (s *Stats) Record(status string) {
 	s.mu.Lock()
 	s.byStatus[status]++
-	s.mu.Unlock()
-
 	s.total++
+	s.mu.Unlock()
 }
 
 // Total возвращает число учтённых заказов.
 func (s *Stats) Total() int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.total
 }
 
 // ByStatus возвращает число заказов в статусе status.
 func (s *Stats) ByStatus(status string) int64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.byStatus[status]
 }
