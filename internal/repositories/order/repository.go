@@ -7,6 +7,7 @@ package order
 //00-хранилище в памяти
 
 import (
+	"context"
 	"slices"
 	"sync"
 
@@ -28,8 +29,11 @@ func NewRepository() *Repository {
 }
 
 // Сохраняет заказ в хранилище.
-// Возвращает ошибку, если не удалось сохранить заказ.
-func (r *Repository) SaveOrder(ord orderModel.Order) error {
+// Возвращает ошибку, если контекст отменён или не удалось сохранить заказ.
+func (r *Repository) SaveOrder(ctx context.Context, ord orderModel.Order) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -39,8 +43,11 @@ func (r *Repository) SaveOrder(ord orderModel.Order) error {
 }
 
 // Получает заказ из хранилища по ID.
-// Возвращает ошибку, если заказ не найден.
-func (r *Repository) GetOrder(id uuid.UUID) (orderModel.Order, error) {
+// Возвращает ошибку, если контекст отменён или заказ не найден.
+func (r *Repository) GetOrder(ctx context.Context, id uuid.UUID) (orderModel.Order, error) {
+	if err := ctx.Err(); err != nil {
+		return orderModel.Order{}, err
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 

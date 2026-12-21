@@ -17,8 +17,8 @@ import (
 )
 
 type Repository interface {
-	SaveOrder(ord orderModel.Order) error
-	GetOrder(id uuid.UUID) (orderModel.Order, error)
+	SaveOrder(ctx context.Context, ord orderModel.Order) error
+	GetOrder(ctx context.Context, id uuid.UUID) (orderModel.Order, error)
 }
 
 type Service struct {
@@ -45,7 +45,7 @@ func (s *Service) MakeOrder(ctx context.Context, customerID string, items []orde
 	if err != nil {
 		return orderModel.Order{}, err
 	}
-	if err := s.repository.SaveOrder(*ord); err != nil {
+	if err := s.repository.SaveOrder(ctx, *ord); err != nil {
 		return orderModel.Order{}, fmt.Errorf("save order: %w", err)
 	}
 	s.logger.InfoContext(ctx, "Заказ создан",
@@ -67,7 +67,7 @@ func (s *Service) GetOrder(ctx context.Context, rawID string) (orderModel.Order,
 	if err != nil {
 		return ord, fmt.Errorf("parse uuid: %w: %w", orderModel.ErrNotFound, err)
 	}
-	ord, err = s.repository.GetOrder(id)
+	ord, err = s.repository.GetOrder(ctx, id)
 	if err != nil {
 		return ord, fmt.Errorf("get order: %w", err)
 	}

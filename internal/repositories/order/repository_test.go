@@ -1,6 +1,7 @@
 package order_test
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"sync"
@@ -20,10 +21,10 @@ func TestRepository_SaveAndGetOrder(t *testing.T) {
 	repo := repository.NewRepository()
 	want := newTestOrder(uuid.Must(uuid.NewV7()), "customer_1")
 
-	err := repo.SaveOrder(want)
+	err := repo.SaveOrder(t.Context(), want)
 	require.NoError(t, err)
 
-	got, err := repo.GetOrder(want.ID)
+	got, err := repo.GetOrder(t.Context(), want.ID)
 	require.NoError(t, err)
 	assert.Equal(t, want, got)
 }
@@ -32,8 +33,22 @@ func TestRepository_GetOrderNotFound(t *testing.T) {
 	t.Parallel()
 	repo := repository.NewRepository()
 
-	got, err := repo.GetOrder(uuid.New())
+	got, err := repo.GetOrder(t.Context(), uuid.New())
 	assert.ErrorIs(t, err, orderModel.ErrNotFound)
+	assert.Equal(t, orderModel.Order{}, got)
+}
+
+func TestRepository_CanceledContext(t *testing.T) {
+	t.Parallel()
+	repo := repository.NewRepository()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	ord := newTestOrder(uuid.Must(uuid.NewV7()), "customer_1")
+	assert.ErrorIs(t, repo.SaveOrder(ctx, ord), context.Canceled)
+
+	got, err := repo.GetOrder(ctx, ord.ID)
+	assert.ErrorIs(t, err, context.Canceled)
 	assert.Equal(t, orderModel.Order{}, got)
 }
 
@@ -45,13 +60,13 @@ func TestRepository_SaveOrderIsolation(t *testing.T) {
 	expected := input
 	expected.Items = slices.Clone(input.Items)
 
-	require.NoError(t, repo.SaveOrder(input))
+	require.NoError(t, repo.SaveOrder(t.Context(), input))
 
 	// Мутация входного слайса после сохранения не должна менять заказ в хранилище.
 	input.Items[0].Qty = 999
 	input.Items[1].PriceCents = 0
 
-	gotAfterInputMutation, err := repo.GetOrder(expected.ID)
+	gotAfterInputMutation, err := repo.GetOrder(t.Context(), expected.ID)
 	require.NoError(t, err)
 	require.Len(t, gotAfterInputMutation.Items, len(expected.Items))
 	assert.Equal(t, expected, gotAfterInputMutation, "мутация входного слайса затронула сохранённый заказ")
@@ -60,7 +75,7 @@ func TestRepository_SaveOrderIsolation(t *testing.T) {
 	gotAfterInputMutation.Items[0].Qty = 1000
 	gotAfterInputMutation.Items[1].SKU = "mutated"
 
-	gotAfterOutputMutation, err := repo.GetOrder(expected.ID)
+	gotAfterOutputMutation, err := repo.GetOrder(t.Context(), expected.ID)
 	require.NoError(t, err)
 	require.Len(t, gotAfterOutputMutation.Items, len(expected.Items))
 	assert.Equal(t, expected, gotAfterOutputMutation, "мутация возвращённого слайса затронула сохранённый заказ")
@@ -100,13 +115,13 @@ func TestRepository_ConcurrentAccess(t *testing.T) {
 					TotalCents: int64(i+1)*100 + int64(workerID*50),
 					CreatedAt:  time.Date(2026, 1, 1, 12, 0, i%60, 0, time.UTC),
 				}
-				if err := repo.SaveOrder(want); err != nil {
+				if err := repo.SaveOrder(t.Context(), want); err != nil {
 					t.Errorf("goroutine %d: SaveOrder failed: %v", workerID, err)
 					return
 				}
 				expected[workerID*iterations+i] = want
 
-				got, err := repo.GetOrder(want.ID)
+				got, err := repo.GetOrder(t.Context(), want.ID)
 				if err != nil {
 					t.Errorf("goroutine %d: GetOrder failed: %v", workerID, err)
 					return
@@ -126,7 +141,7 @@ func TestRepository_ConcurrentAccess(t *testing.T) {
 		if want.ID == uuid.Nil {
 			continue
 		}
-		got, err := repo.GetOrder(want.ID)
+		got, err := repo.GetOrder(t.Context(), want.ID)
 		if err != nil {
 			t.Errorf("order %d (%s): final GetOrder failed: %v", i, want.ID, err)
 			continue

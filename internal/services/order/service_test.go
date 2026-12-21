@@ -1,6 +1,7 @@
 package order_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -246,7 +247,7 @@ type repositorySpy struct {
 	getErr    error
 }
 
-func (r *repositorySpy) SaveOrder(ord order.Order) error {
+func (r *repositorySpy) SaveOrder(_ context.Context, ord order.Order) error {
 	// Фиксируем состояние на момент вызова, включая содержимое слайса.
 	snapshot := ord
 	snapshot.Items = slices.Clone(ord.Items)
@@ -254,7 +255,7 @@ func (r *repositorySpy) SaveOrder(ord order.Order) error {
 	return r.saveErr
 }
 
-func (r *repositorySpy) GetOrder(id uuid.UUID) (order.Order, error) {
+func (r *repositorySpy) GetOrder(_ context.Context, id uuid.UUID) (order.Order, error) {
 	r.requested = append(r.requested, id)
 	return r.result, r.getErr
 }

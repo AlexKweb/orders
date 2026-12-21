@@ -2,6 +2,7 @@ package internal_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -429,11 +430,11 @@ type failingRepository struct {
 	getErr  error
 }
 
-func (f *failingRepository) SaveOrder(orderModel.Order) error {
+func (f *failingRepository) SaveOrder(context.Context, orderModel.Order) error {
 	return f.saveErr
 }
 
-func (f *failingRepository) GetOrder(uuid.UUID) (orderModel.Order, error) {
+func (f *failingRepository) GetOrder(context.Context, uuid.UUID) (orderModel.Order, error) {
 	return orderModel.Order{}, f.getErr
 }
 
