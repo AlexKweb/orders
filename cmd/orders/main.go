@@ -12,6 +12,10 @@ import (
 	"github.com/gulmix/orders/internal"
 	"github.com/gulmix/orders/internal/config"
 	healthController "github.com/gulmix/orders/internal/controllers/http/health"
+	orderController "github.com/gulmix/orders/internal/controllers/http/order"
+	repository "github.com/gulmix/orders/internal/repositories/order"
+	orderServices "github.com/gulmix/orders/internal/services/order"
+
 	httpServer "github.com/gulmix/orders/internal/servers/http"
 )
 
@@ -38,7 +42,13 @@ func run() error {
 	// Никаких глобальных переменных и пакетов-синглтонов.
 	health := healthController.NewController()
 
-	srv := httpServer.NewServer(cfg.HTTPAddr, internal.InitRoutes(logger, health), logger, cfg.ShutdownTimeout)
+	repo := repository.NewRepository()
+	service := orderServices.NewService(repo, logger)
+	order := orderController.NewController(service)
+
+	srv := httpServer.NewServer(cfg.HTTPAddr, internal.InitRoutes(logger, health, order), logger, cfg.ShutdownTimeout)
 
 	return srv.Run()
 }
+
+// - сборка зависимостей
