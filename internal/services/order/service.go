@@ -6,64 +6,77 @@
 package order
 
 import (
-	"math"
+	"context"
+	"fmt"
+	"log/slog"
 	"time"
 
-	OrderModel "github.com/gulmix/orders/internal/models/order"
-	Repository "github.com/gulmix/orders/internal/repositories/order"
+	"github.com/google/uuid"
+
+	orderModel "github.com/gulmix/orders/internal/models/order"
 )
 
-// 00 - сценарии создания и получения
-
-func MakeOrder(customer_id string, items []OrderModel.Item) (OrderModel.Order, error) {
-
-	ord := OrderModel.Order{Customer_id: customer_id, Items: items}
-
-	if err := ValidateOrder(ord); err != nil {
-		return ord, OrderModel.ErrValidation
-	}
-
-	ord.Status = "created"
-
-	total := 0
-	for _, item := range ord.Items {
-		if item.Price_cents > (math.MaxInt-total)/item.Qty {
-			return OrderModel.Order{}, OrderModel.ErrValidation
-		}
-		total += item.Price_cents * item.Qty
-	}
-	ord.Total_cents = total
-
-	ord.Created_at = time.Now()
-
-	if err := Repository.SaveOrder(&ord); err != nil {
-		return ord, err
-	}
-
-	// ord.Println() // FIX delete this line later
-
-	return ord, nil
+type Repository interface {
+	SaveOrder(ord orderModel.Order) error
+	GetOrder(id uuid.UUID) (orderModel.Order, error)
 }
 
-func ValidateOrder(ord OrderModel.Order) error {
-	if ord.Customer_id == "" {
-		return OrderModel.ErrValidation
-	}
-	if len(ord.Items) == 0 {
-		return OrderModel.ErrValidation
-	}
-	for _, item := range ord.Items {
-		if item.Sku == "" || item.Qty <= 0 || item.Price_cents < 0 {
-			return OrderModel.ErrValidation
-		}
-	}
-	return nil
+type Service struct {
+	repository Repository
+	logger     *slog.Logger
 }
 
-func GetOrder(id string) (ord OrderModel.Order, err error) {
-	ord, err = Repository.GetOrder(id)
+func NewService(r Repository, l *slog.Logger) *Service {
+	if l == nil {
+		l = slog.Default()
+	}
+	return &Service{
+		repository: r,
+		logger:     l,
+	}
+}
+
+func (s *Service) MakeOrder(ctx context.Context, customerID string, items []orderModel.Item) (orderModel.Order, error) {
+	id, err := uuid.NewV7()
 	if err != nil {
-		return ord, err
+		return orderModel.Order{}, fmt.Errorf("generate uuid: %w", err)
 	}
+	ord, err := orderModel.NewOrder(id, customerID, items, time.Now().UTC())
+	if err != nil {
+		return orderModel.Order{}, err
+	}
+	if err := s.repository.SaveOrder(*ord); err != nil {
+		return orderModel.Order{}, fmt.Errorf("save order: %w", err)
+	}
+	s.logger.InfoContext(ctx, "Заказ создан",
+		slog.Group("order",
+			slog.String("id", ord.ID.String()),
+			slog.Int64("total_cents", ord.TotalCents),
+			slog.Int("items_count", len(ord.Items)),
+		),
+	)
+	return *ord, nil
+}
+
+func (s *Service) GetOrder(ctx context.Context, rawID string) (orderModel.Order, error) {
+	var ord orderModel.Order
+	if len(rawID) != 36 {
+		return ord, fmt.Errorf("invalid uuid length: %d: %w", len(rawID), orderModel.ErrNotFound)
+	}
+	id, err := uuid.Parse(rawID)
+	if err != nil {
+		return ord, fmt.Errorf("parse uuid: %w: %w", orderModel.ErrNotFound, err)
+	}
+	ord, err = s.repository.GetOrder(id)
+	if err != nil {
+		return ord, fmt.Errorf("get order: %w", err)
+	}
+	s.logger.DebugContext(ctx, "Заказ получен",
+		slog.Group("order",
+			slog.String("id", ord.ID.String()),
+			slog.Int64("total_cents", ord.TotalCents),
+			slog.Int("items_count", len(ord.Items)),
+		),
+	)
 	return ord, nil
 }

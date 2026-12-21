@@ -7,116 +7,178 @@ package order
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
+	"mime"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/gulmix/orders/internal/controllers/http/response"
-	OrderModel "github.com/gulmix/orders/internal/models/order"
-	OrderServices "github.com/gulmix/orders/internal/services/order"
+	orderModel "github.com/gulmix/orders/internal/models/order"
+	orderServices "github.com/gulmix/orders/internal/services/order"
 )
 
-// Controller держит зависимости хендлеров пробы. Их пока нет.
-type Controller struct{}
+// 00 - хендлеры, разбор запроса, коды
+
+type Controller struct {
+	service *orderServices.Service
+}
 
 // NewController создаёт контроллер.
-func NewController() *Controller {
-	return &Controller{}
+func NewController(s *orderServices.Service) *Controller {
+	return &Controller{
+		service: s,
+	}
 }
 
-// 00 - хендлеры, разбор запроса, коды
-var ErrJsonDecode error = errors.New("не удалось разобрать JSON")
+var errJSONDecode = errors.New("не удалось разобрать JSON")
 
-type BodyItem struct {
-	Sku         string `json:"sku"`
-	Qty         int    `json:"qty"`
-	Price_cents int    `json:"price_cents"`
+type orderRequestItemDTO struct {
+	SKU        *string `json:"sku"`
+	Qty        *int    `json:"qty"`
+	PriceCents *int64  `json:"price_cents"` //для защиты от null в JSON
+}
+type orderRequestDTO struct {
+	CustomerID *string                `json:"customer_id"`
+	Items      *[]orderRequestItemDTO `json:"items"`
 }
 
-type OrderBody struct {
-	Id          string     `json:"id"`
-	Customer_id string     `json:"customer_id"`
-	Status      string     `json:"status"`
-	Items       []BodyItem `json:"items"`
-	Total_cents int        `json:"total_cents"`
-	Created_at  string     `json:"created_at"`
+type orderResponseDTO struct {
+	ID         string                 `json:"id"`
+	CustomerID string                 `json:"customer_id"`
+	Status     string                 `json:"status"`
+	Items      []orderResponseItemDTO `json:"items"`
+	TotalCents int64                  `json:"total_cents"`
+	CreatedAt  string                 `json:"created_at"`
+}
+type orderResponseItemDTO struct {
+	SKU        string `json:"sku"`
+	Qty        int    `json:"qty"`
+	PriceCents int64  `json:"price_cents"`
 }
 
 func (c *Controller) OrderPost(w http.ResponseWriter, r *http.Request) {
 
-	if !strings.Contains(r.Header.Get("Content-Type"), "application/json") {
-		writeDomainError(w, r, ErrJsonDecode)
+	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mt != "application/json" {
+		writeDomainError(w, r, errJSONDecode)
 		return
 	}
 
-	ordRe := OrderBody{}
+	var receivedOrder *orderRequestDTO
 
-	tmpJson := json.NewDecoder(r.Body)
-	tmpJson.DisallowUnknownFields()
-	if err := tmpJson.Decode(&ordRe); err != nil {
-		writeDomainError(w, r, ErrJsonDecode)
-		return
-	}
-
-	l := len(ordRe.Items)
-	items := make([]OrderModel.Item, l)
-	for i := range l {
-		items[i].Sku = ordRe.Items[i].Sku
-		items[i].Qty = ordRe.Items[i].Qty
-		items[i].Price_cents = ordRe.Items[i].Price_cents
-	}
-
-	ord, err := OrderServices.MakeOrder(ordRe.Customer_id, items)
+	receivedOrder, err = decodeOrderRequest(w, r)
 	if err != nil {
 		writeDomainError(w, r, err)
 		return
 	}
 
-	ordRe.Id = ord.Id
-	ordRe.Status = ord.Status
-	ordRe.Total_cents = ord.Total_cents
-	ordRe.Created_at = ord.Created_at.Format(time.RFC3339)
+	if receivedOrder.CustomerID == nil {
+		writeDomainError(w, r, fmt.Errorf("customer_id is null in JSON: %w", errJSONDecode))
+		return
+	}
 
-	w.Header().Set("Location", "/orders/"+ord.Id)
-	response.JSON(w, r, http.StatusCreated, &ordRe)
+	items, err := toDomain(receivedOrder)
+	if err != nil {
+		writeDomainError(w, r, err)
+		return
+	}
+
+	ord, err := c.service.MakeOrder(r.Context(), *receivedOrder.CustomerID, items)
+	if err != nil {
+		writeDomainError(w, r, err)
+		return
+	}
+
+	readyOrder := makeOrderResponse(ord)
+
+	w.Header().Set("Location", "/orders/"+ord.ID.String())
+	response.JSON(w, r, http.StatusCreated, readyOrder)
 }
 
 func (c *Controller) OrderGet(w http.ResponseWriter, r *http.Request) {
 
 	id := r.PathValue("id")
 
-	ord, err := OrderServices.GetOrder(id)
+	ord, err := c.service.GetOrder(r.Context(), id)
 	if err != nil {
 		writeDomainError(w, r, err)
 		return
 	}
 
-	ordRe := OrderBody{}
+	readyOrder := makeOrderResponse(ord)
 
-	ordRe.Id = ord.Id
-	ordRe.Customer_id = ord.Customer_id
-	ordRe.Status = ord.Status
-	ordRe.Items = make([]BodyItem, len(ord.Items))
-	for i := range ord.Items {
-		ordRe.Items[i].Sku = ord.Items[i].Sku
-		ordRe.Items[i].Qty = ord.Items[i].Qty
-		ordRe.Items[i].Price_cents = ord.Items[i].Price_cents
+	response.JSON(w, r, http.StatusOK, readyOrder)
+}
+func decodeOrderRequest(w http.ResponseWriter, r *http.Request) (*orderRequestDTO, error) {
+	const maxOrderBodyBytes = 1 << 20 // 1 MiB (или меньше, например 64 KiB)
+	r.Body = http.MaxBytesReader(w, r.Body, maxOrderBodyBytes)
+
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	var receivedOrder *orderRequestDTO
+	if err := dec.Decode(&receivedOrder); err != nil || receivedOrder == nil {
+		return nil, fmt.Errorf("не удалось разобрать JSON: %w", errJSONDecode)
 	}
-	ordRe.Total_cents = ord.Total_cents
-	ordRe.Created_at = ord.Created_at.Format(time.RFC3339)
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("не удалось разобрать JSON: %w", errJSONDecode)
+	}
 
-	w.Header().Set("Location", "/orders/"+ord.Id)
-	response.JSON(w, r, http.StatusOK, &ordRe)
+	return receivedOrder, nil
 }
 
+func toDomain(receivedOrder *orderRequestDTO) ([]orderModel.Item, error) {
+	if receivedOrder.Items == nil {
+		return nil, fmt.Errorf("items is null in JSON: %w", errJSONDecode)
+	}
+	items := make([]orderModel.Item, len(*receivedOrder.Items))
+	for i, item := range *receivedOrder.Items {
+		if item.PriceCents == nil {
+			return nil, fmt.Errorf("item %d: price_cents is null in JSON: %w", i, errJSONDecode)
+		}
+		if item.Qty == nil {
+			return nil, fmt.Errorf("item %d: qty is null in JSON: %w", i, errJSONDecode)
+		}
+		if item.SKU == nil {
+			return nil, fmt.Errorf("item %d: sku is null in JSON: %w", i, errJSONDecode)
+		}
+
+		items[i] = orderModel.Item{
+			SKU:        *item.SKU,
+			Qty:        *item.Qty,
+			PriceCents: *item.PriceCents,
+		}
+	}
+	return items, nil
+}
+
+func makeOrderResponse(ord orderModel.Order) orderResponseDTO {
+	readyOrder := orderResponseDTO{}
+
+	readyOrder.ID = ord.ID.String()
+	readyOrder.CustomerID = ord.CustomerID
+	readyOrder.Status = ord.Status
+	readyOrder.Items = make([]orderResponseItemDTO, len(ord.Items))
+	for i := range ord.Items {
+		readyOrder.Items[i] = orderResponseItemDTO{
+			SKU:        ord.Items[i].SKU,
+			Qty:        ord.Items[i].Qty,
+			PriceCents: ord.Items[i].PriceCents,
+		}
+	}
+	readyOrder.TotalCents = ord.TotalCents
+	readyOrder.CreatedAt = ord.CreatedAt.UTC().Format(time.RFC3339)
+
+	return readyOrder
+}
 func writeDomainError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
-	case errors.Is(err, ErrJsonDecode):
+	case errors.Is(err, errJSONDecode):
 		response.Error(w, r, http.StatusBadRequest, response.CodeBadRequest, "не удалось разобрать JSON")
-	case errors.Is(err, OrderModel.ErrValidation):
+	case errors.Is(err, orderModel.ErrValidation):
 		response.Error(w, r, http.StatusUnprocessableEntity, response.CodeValidation, "нарушены правила предметной области")
-	case errors.Is(err, OrderModel.ErrNotFound):
+	case errors.Is(err, orderModel.ErrNotFound):
 		response.Error(w, r, http.StatusNotFound, response.CodeNotFound, "заказ не найден")
 	default:
 		slog.ErrorContext(r.Context(), "необработанная ошибка", slog.Any("error", err))

@@ -7,30 +7,47 @@ package order
 //00-хранилище в памяти
 
 import (
-	"strconv"
+	"slices"
 	"sync"
 
-	OrderModel "github.com/gulmix/orders/internal/models/order"
+	"github.com/google/uuid"
+
+	orderModel "github.com/gulmix/orders/internal/models/order"
 )
 
-var Repository = make(map[string]OrderModel.Order, 0)
-var mtx = sync.RWMutex{}
+type Repository struct {
+	repository map[uuid.UUID]orderModel.Order
+	mu         sync.RWMutex
+}
 
-func SaveOrder(ord *OrderModel.Order) error {
+// NewRepository создаёт новое хранилище заказов в памяти.
+func NewRepository() *Repository {
+	return &Repository{
+		repository: make(map[uuid.UUID]orderModel.Order),
+	}
+}
 
-	mtx.Lock()
-	ord.Id = "ord_" + strconv.Itoa(len(Repository)+1) //FIX стоит заменить потом на UUID и по возможности перенести в сервис
-	Repository[ord.Id] = *ord
-	mtx.Unlock()
+// Сохраняет заказ в хранилище.
+// Возвращает ошибку, если не удалось сохранить заказ.
+func (r *Repository) SaveOrder(ord orderModel.Order) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	ord.Items = slices.Clone(ord.Items)
+	r.repository[ord.ID] = ord
 	return nil
 }
 
-func GetOrder(id string) (OrderModel.Order, error) {
-	mtx.RLock()
-	ord, ok := Repository[id]
-	mtx.RUnlock()
+// Получает заказ из хранилища по ID.
+// Возвращает ошибку, если заказ не найден.
+func (r *Repository) GetOrder(id uuid.UUID) (orderModel.Order, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	ord, ok := r.repository[id]
 	if !ok {
-		return ord, OrderModel.ErrNotFound
+		return orderModel.Order{}, orderModel.ErrNotFound
 	}
+	ord.Items = slices.Clone(ord.Items)
 	return ord, nil
 }
